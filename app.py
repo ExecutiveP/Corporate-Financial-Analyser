@@ -4,6 +4,7 @@ import streamlit as st
 import google.generativeai as genai
 import PyPDF2
 import io
+import re
 import plotly.express as px
 
 # Configure the AI using the hidden secrets file
@@ -18,7 +19,6 @@ with st.sidebar:
     st.header("⚙️ Control Panel")
     st.markdown("Select how you would like to import your corporate data.")
 
-    # Using a selectbox with index=None makes it look modern and forces a neutral starting state
     data_source = st.selectbox(
         "Data Input Method",
         ["Upload CSV", "AI PDF Extraction"],
@@ -29,26 +29,19 @@ with st.sidebar:
     st.divider()
 
     uploaded_file = None
-    pdf_file = None
 
-    # Option A: CSV Upload UI
-    # Option A: CSV Upload UI
+    # Option A: CSV Upload UI (stays compact in sidebar)
     if data_source == "Upload CSV":
         uploaded_file = st.file_uploader(
             "Upload financial data (CSV)", type="csv")
         st.caption(
-            "💡 **Tip:** Ensure your CSV contains the most recent 5 years of historical data for optimal trend mapping.")
+            "💡 **Tip:** Ensure your CSV contains the most recent 3 to 5 years of historical data for optimal trend mapping.")
 
-    # Option B: PDF Upload UI
+    # Option B: Direct user to the main workspace
     elif data_source == "AI PDF Extraction":
-        st.caption("💡 **Pro Tip:** Annual reports are huge! Check the document's table of contents to find the exact pages for the 'Primary Financial Statements' (Income Statement, Balance Sheet, Cash Flow). Enter that specific 5 to 10 page range below to speed up processing and prevent AI limits. **Note: Use the absolute page number from your PDF viewer (e.g., 29 of 150), not the printed number at the bottom of the page.**")
-
-        col1, col2 = st.columns(2)
-        start_page = col1.number_input(
-            "Start Page", min_value=1, value=1, step=1)
-        end_page = col2.number_input("End Page", min_value=1, value=10, step=1)
-
-        pdf_file = st.file_uploader("Upload Annual Report (PDF)", type="pdf")
+        if 'financial_data' not in st.session_state:
+            st.info(
+                "👉 Upload 1 to 3 Annual Report PDFs and set their page ranges on the main screen.")
 
 
 # --- 3. MAIN DASHBOARD HEADER (CUSTOM SVG LOGO) ---
@@ -69,13 +62,26 @@ st.divider()
 
 # --- DATA TRAFFIC CONTROLLER ---
 data = None
+using_ai_data = False
 
 if 'financial_data' in st.session_state:
-    data = st.session_state['financial_data']
-    st.sidebar.success("✅ Using AI Extracted Data!")
-    if st.sidebar.button("Clear AI Data", use_container_width=True):
-        del st.session_state['financial_data']
-        st.rerun()
+    data = st.session_state['financial_data'].copy()
+    using_ai_data = True
+    with st.sidebar:
+        st.success("✅ Using AI Extracted Data!")
+        csv_export_sidebar = data.sort_index(
+            axis=1).to_csv(index=True).encode("utf-8")
+        st.download_button(
+            label="📥 Download Merged CSV",
+            data=csv_export_sidebar,
+            file_name="financial_analyser_merged.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key="sidebar_download_csv"
+        )
+        if st.button("🗑️ Clear AI Data", use_container_width=True):
+            del st.session_state['financial_data']
+            st.rerun()
 
 elif uploaded_file is not None:
     data = pd.read_csv(uploaded_file, index_col='Line_Item')
@@ -83,15 +89,35 @@ elif uploaded_file is not None:
 
 # --- MAIN DASHBOARD LOGIC ---
 if data is not None:
-    # Sort columns chronologically so charts draw correctly left-to-right
+    # Clean column headers and sort chronologically left-to-right
+    data.index.name = 'Line_Item'
+    data.columns = [str(c).strip() for c in data.columns]
     data = data.sort_index(axis=1)
 
-    all_years = list(data.columns)
-    all_years.sort()
+    # Ensure numeric types for calculations
+    for col in data.columns:
+        data[col] = pd.to_numeric(
+            data[col].astype(str).str.replace(
+                ',', '', regex=False).str.strip(),
+            errors='coerce'
+        )
+
+    all_years = sorted(list(data.columns))
     years = all_years[-5:]
+    full_data_for_export = data.copy()
+    data = data[years]
 
     with st.expander("📂 View Raw Financial Data"):
-        st.dataframe(data[years], use_container_width=True)
+        st.dataframe(data, use_container_width=True)
+        csv_export_main = full_data_for_export.to_csv(
+            index=True).encode("utf-8")
+        st.download_button(
+            label="📥 Download This Dataset as CSV",
+            data=csv_export_main,
+            file_name="financial_analyser_data.csv",
+            mime="text/csv",
+            key="expander_download_csv"
+        )
 
     st.header("📈 Advanced Financial Ratios & DuPont Analysis")
 
@@ -188,7 +214,7 @@ if data is not None:
             yaxis_title=y_label,
             margin=dict(l=0, r=0, t=40, b=0),
             hovermode="x unified",
-            xaxis=dict(showgrid=False),
+            xaxis=dict(showgrid=False, type='category'),
             yaxis=dict(showgrid=True, gridcolor='rgba(200,200,200,0.2)')
         )
         return fig
@@ -346,7 +372,7 @@ if data is not None:
         return explanation
 
     def interpret_pe_trend(ratios, years):
-        explanation = "**What this means:** The P/E ratio reflects market sentiment, showing how much investors are willing to pay for every $1 of company earnings. *(Formula: Market Price ÷ Earnings per Share)*\n\n"
+        explanation = "**What this means:** The P/E ratio reflects market sentiment, showing how much investors are willing to pay for every \$1 of company earnings. *(Formula: Market Price ÷ Earnings per Share)*\n\n"
         explanation += "**The Benchmarks:**\n- **> 25x:** 📈 High (Market expects strong future growth)\n- **10x to 25x:** 🟡 Fair Value\n- **< 10x:** 📉 Low (Potentially undervalued, or market perceives high risk)\n\n"
         for year in years:
             explanation += f"- **{year}:** {fmt_num(ratios[year])}x ({get_pe_verdict(ratios[year])})\n"
@@ -482,86 +508,241 @@ if data is not None:
         st.plotly_chart(create_chart(
             ocf_to_cl, "OCF to Current Liabilities Trend"), use_container_width=True)
         st.info(interpret_ocf_trend(ocf_to_cl, years))
+# --- 5. MAIN SCREEN MULTI-PDF AI EXTRACTION WORKSPACE ---
+elif data_source == "AI PDF Extraction":
+    st.header("🤖 AI Multi-Report PDF Extraction")
+    st.markdown(
+        "Upload **1 to 3 Annual Reports** for the same company to build a **3-to-5-year financial trend** in a single run."
+    )
 
-# --- 5. AI PDF EXTRACTION ENGINE (Triggers if PDF uploaded but data not processed yet) ---
-elif pdf_file is not None and 'financial_data' not in st.session_state:
-    st.header("🤖 Processing Annual Report...")
-    with st.spinner(f"The AI is reading pages {start_page} to {end_page}. This might take a minute..."):
-        pdf_reader = PyPDF2.PdfReader(pdf_file)
-        pdf_text = ""
+    with st.expander("📖 How to Use Multi-Report Extraction (Read Before Uploading)", expanded=True):
+        st.markdown("""
+1. **Why upload multiple files?** Most IFRS annual reports only show 2 years (current + comparative). Uploading 2 reports (e.g., 2025 & 2023) unlocks a 4-year trend; 3 reports can cover up to 5 years.
+2. **Locate the Primary Financial Statements:** Open each PDF's Table of Contents and find the exact pages for the **Income Statement, Balance Sheet (Statement of Financial Position), and Cash Flow Statement** (usually 5 to 12 pages per report).
+3. **Use Absolute PDF Viewer Page Numbers:** Enter the page number shown in your PDF reader's toolbar (e.g., `29 of 150`), **not** the printed page number at the bottom of the page.
+4. **Overlapping Years & Restatements:** If a year appears in more than one report (e.g., 2024 appears in both the 2025 and 2024 reports), the AI automatically keeps the figures from the **most recent report** to capture any retrospective restatements.
+5. **Save Your Merged CSV:** Once extraction finishes, use the **Download Merged CSV** button in the sidebar so you can reload this multi-year dataset instantly under *Upload CSV* without using another AI call.
+        """)
 
-        start_idx = int(max(0, start_page - 1))
-        end_idx = int(min(len(pdf_reader.pages), end_page))
+    pdf_files = st.file_uploader(
+        "Upload Annual Reports (PDF — up to 3 files)",
+        type="pdf",
+        accept_multiple_files=True
+    )
 
-        for i in range(start_idx, end_idx):
-            page = pdf_reader.pages[i]
-            if page.extract_text():
-                pdf_text += page.extract_text()
+    if pdf_files:
+        if len(pdf_files) > 3:
+            st.warning(
+                "⚠️ Maximum of 3 PDF files allowed per run to protect accuracy and API limits. Only the first 3 uploaded files are shown below."
+            )
+            pdf_files = pdf_files[:3]
 
-        model = genai.GenerativeModel('gemini-3.5-flash')
+        st.subheader("📑 Set Page Ranges for Each Report")
+        st.caption(
+            "Enter the Start and End pages for each file below. Nothing will run until you click **Generate Financial Analysis**."
+        )
 
-        prompt = f"""
-        You are a senior financial auditor extracting data from an IFRS-compliant corporate annual report.
-        Your job is to find the historical financial data for the most recent 3 to 5 years.
-        Account for IFRS terminology variations (e.g., 'Turnover' vs 'Revenue').
+        # Wrap all page inputs inside a form so Streamlit never reruns while typing
+        with st.form("pdf_extraction_form"):
+            file_configs = []
 
-        CRITICAL INDUSTRY INSTRUCTION:
-        If this is an insurance, banking, or financial services company, you MUST map their specific terminology to the standard line items requested below.
-        - For "Revenue", look for "Insurance Revenue", "Net Investment Income", or "Total Income".
-        - For "Cost of Sales", look for "Insurance Service Expenses", "Claims Incurred", or "Interest Expense".
-        - If a concept genuinely does not exist (like 'Inventory' for an insurer), extract it with a value of 0.
+            for idx, pdf_file in enumerate(pdf_files):
+                try:
+                    pdf_file.seek(0)
+                    reader = PyPDF2.PdfReader(pdf_file)
+                    total_pages = len(reader.pages)
+                except Exception as e:
+                    st.error(f"Could not read **{pdf_file.name}**: {e}")
+                    total_pages = 1
 
-        Extract the following line items and standardise their exact names in the 'Line_Item' column:
-        - Revenue
-        - Cost of Sales
-        - Gross Profit
-        - Operating Profit
-        - Depreciation and Amortization
-        - Finance Costs
-        - Profit Before Tax
-        - Income Tax Expense
-        - Net Income
-        - Dividends Paid
-        - Operating Cash Flow
-        - Non-Current Assets
-        - Inventory
-        - Trade and Other Receivables
-        - Cash and Cash Equivalents
-        - Current Assets
-        - Total Assets
-        - Trade and Other Payables
-        - Current Liabilities
-        - Non-Current Liabilities
-        - Total Liabilities
-        - Total Equity
-        - Number of Shares
-        - Market Price per Share
+                col_name, col_start, col_end = st.columns([3, 1, 1])
 
-        Format the output STRICTLY as CSV text with the first column as 'Line_Item' and the subsequent columns as the years (e.g., 2025, 2024, 2023).
-        Do NOT include any markdown formatting, conversational text, or explanations. Just the raw CSV data.
+                with col_name:
+                    st.markdown(f"**{idx + 1}. 📄 {pdf_file.name}**")
+                    st.caption(f"Total PDF pages: {total_pages}")
 
-        Here is the raw text from the report:
-        {pdf_text}
-        """
+                file_key = f"{pdf_file.name}_{pdf_file.size}"
 
-    # This is now properly indented so it doesn't break the 'elif' block!
-    if st.button("Generate Financial Analysis"):
-        with st.spinner("Analyzing document... this may take a moment."):
-            response = model.generate_content(prompt)
-            st.success("Extraction Complete!")
+                with col_start:
+                    start_page = st.number_input(
+                        "Start Page",
+                        min_value=1,
+                        max_value=total_pages,
+                        value=None,
+                        step=1,
+                        placeholder="e.g. 25",
+                        key=f"start_{file_key}"
+                    )
 
-            try:
-                ai_data_stream = io.StringIO(response.text)
-                df = pd.read_csv(ai_data_stream)
-                df.set_index('Line_Item', inplace=True)
+                with col_end:
+                    end_page = st.number_input(
+                        "End Page",
+                        min_value=1,
+                        max_value=total_pages,
+                        value=None,
+                        step=1,
+                        placeholder="e.g. 34",
+                        key=f"end_{file_key}"
+                    )
 
-                st.markdown("### Extracted Financial Data")
-                st.dataframe(df)
-                st.session_state['financial_data'] = df
+                file_configs.append({
+                    "file": pdf_file,
+                    "name": pdf_file.name,
+                    "total_pages": total_pages,
+                    "start_page": start_page,
+                    "end_page": end_page
+                })
 
-            except Exception as e:
-                st.error(f"The AI returned formatting we couldn't read: {e}")
-                st.code(response.text)
+                if idx < len(pdf_files) - 1:
+                    st.divider()
+
+            submitted = st.form_submit_button(
+                "🚀 Generate Financial Analysis",
+                type="primary",
+                use_container_width=True
+            )
+
+        # Only executes when the user explicitly clicks the submit button
+        if submitted:
+            validation_errors = []
+
+            for cfg in file_configs:
+                if cfg["start_page"] is None or cfg["end_page"] is None:
+                    validation_errors.append(
+                        f"**{cfg['name']}**: Please enter both a Start Page and an End Page."
+                    )
+                elif cfg["start_page"] > cfg["end_page"]:
+                    validation_errors.append(
+                        f"**{cfg['name']}**: Start Page ({cfg['start_page']}) cannot be greater than End Page ({cfg['end_page']})."
+                    )
+
+            if validation_errors:
+                for err in validation_errors:
+                    st.error(err)
+            else:
+                with st.spinner("Reading selected PDF pages and running AI extraction... this may take a moment."):
+                    combined_pdf_text = ""
+                    empty_text_files = []
+
+                    for idx, cfg in enumerate(file_configs, start=1):
+                        cfg["file"].seek(0)
+                        pdf_reader = PyPDF2.PdfReader(cfg["file"])
+                        start_idx = int(max(0, cfg["start_page"] - 1))
+                        end_idx = int(
+                            min(len(pdf_reader.pages), cfg["end_page"]))
+
+                        doc_text = ""
+                        for p in range(start_idx, end_idx):
+                            extracted = pdf_reader.pages[p].extract_text()
+                            if extracted:
+                                doc_text += f"\n--- Page {p + 1} ---\n{extracted}"
+
+                        if not doc_text.strip():
+                            empty_text_files.append(
+                                f"{cfg['name']} (pages {cfg['start_page']}–{cfg['end_page']})"
+                            )
+                        else:
+                            combined_pdf_text += (
+                                f"\n\n=== DOCUMENT {idx}: {cfg['name']} "
+                                f"(Pages {cfg['start_page']} to {cfg['end_page']}) ===\n"
+                                f"{doc_text}"
+                            )
+
+                    if empty_text_files:
+                        st.warning(
+                            "⚠️ No selectable text was found in: "
+                            + ", ".join(empty_text_files)
+                            + ". Ensure these pages are not scanned images."
+                        )
+
+                    if not combined_pdf_text.strip():
+                        st.error(
+                            "No readable text could be extracted from the selected pages. Please check your page numbers and try again.")
+                    else:
+                        model = genai.GenerativeModel('gemini-3.5-flash')
+
+                        prompt = f"""
+You are a senior financial auditor extracting and merging historical financial data from {len(file_configs)} IFRS-compliant corporate annual report(s) for the same company.
+Your job is to produce a single consolidated multi-year dataset covering all available financial years across the provided documents (ideally 3 to 5 years).
+Account for IFRS terminology variations (e.g., 'Turnover' vs 'Revenue').
+
+CRITICAL MULTI-REPORT MERGING RULES:
+1. OVERLAPPING YEARS & RESTATEMENTS (IAS 8 / IFRS 5): If a financial year appears in more than one document (e.g., 2024 appears as a comparative in the 2025 report and as the current year in the 2024 report), ALWAYS use the figures from the MOST RECENT annual report so retrospective restatements and reclassifications are respected.
+2. UNIT / SCALE CONSISTENCY: Verify the reporting unit/scale in every document (e.g., R'000 vs R'millions, $'000 vs $'millions). If different reports use different scales, convert and normalize ALL figures to the scale used in the MOST RECENT annual report.
+3. CHRONOLOGICAL COLUMNS: Order the year columns chronologically from oldest to newest (e.g., 2022,2023,2024,2025).
+4. PLAIN NUMBERS ONLY: Output plain numeric values without currency symbols, thousand-separator commas, spaces, or parentheses (use a leading minus sign '-' for negative numbers). Use 0 if a line item genuinely does not apply.
+
+CRITICAL INDUSTRY INSTRUCTION:
+If this is an insurance, banking, or financial services company, you MUST map their specific terminology to the standard line items requested below.
+- For "Revenue", look for "Insurance Revenue", "Net Investment Income", or "Total Income".
+- For "Cost of Sales", look for "Insurance Service Expenses", "Claims Incurred", or "Interest Expense".
+- If a concept genuinely does not exist (like 'Inventory' for an insurer), extract it with a value of 0.
+
+Extract the following line items and standardise their exact names in the 'Line_Item' column:
+- Revenue
+- Cost of Sales
+- Gross Profit
+- Operating Profit
+- Depreciation and Amortization
+- Finance Costs
+- Profit Before Tax
+- Income Tax Expense
+- Net Income
+- Dividends Paid
+- Operating Cash Flow
+- Non-Current Assets
+- Inventory
+- Trade and Other Receivables
+- Cash and Cash Equivalents
+- Current Assets
+- Total Assets
+- Trade and Other Payables
+- Current Liabilities
+- Non-Current Liabilities
+- Total Liabilities
+- Total Equity
+- Number of Shares
+- Market Price per Share
+
+Format the output STRICTLY as raw CSV text with the first column as 'Line_Item' and the subsequent columns as the years (e.g., 2022,2023,2024,2025).
+Do NOT include markdown code fences (```csv), conversational text, or explanations. Output ONLY the raw CSV data.
+
+Here is the raw text extracted from the report(s):
+{combined_pdf_text}
+"""
+
+                        try:
+                            response = model.generate_content(prompt)
+                            raw_csv = response.text.strip()
+                            raw_csv = re.sub(
+                                r"^```(?:csv)?\s*", "", raw_csv, flags=re.IGNORECASE)
+                            raw_csv = re.sub(r"\s*```$", "", raw_csv)
+
+                            df = pd.read_csv(io.StringIO(raw_csv))
+                            df.columns = [str(c).strip() for c in df.columns]
+                            df['Line_Item'] = df['Line_Item'].astype(
+                                str).str.strip()
+                            df.set_index('Line_Item', inplace=True)
+
+                            for col in df.columns:
+                                df[col] = pd.to_numeric(
+                                    df[col].astype(str).str.replace(
+                                        ',', '', regex=False).str.strip(),
+                                    errors='coerce'
+                                )
+
+                            st.session_state['financial_data'] = df
+                            st.rerun()
+
+                        except Exception as e:
+                            st.error(
+                                f"Extraction failed or the AI returned formatting we couldn't read: {e}")
+                            if 'response' in locals() and hasattr(response, 'text'):
+                                st.code(response.text)
+    else:
+        st.info(
+            "👆 Drop 1 to 3 Annual Report PDFs above to configure their page ranges.")
+
 
 # --- 6. PROFESSIONAL LANDING PAGE (Displays when no data is loaded) ---
 else:
@@ -573,7 +754,7 @@ else:
     # 1. Full-width Analytics Banner
     st.warning("**📈 Comprehensive Analytics**\n\nInstantly generate interactive trend charts, profitability ratios, DuPont analysis, liquidity, solvency, and working capital metrics to assess financial health using the following options below:")
 
-    st.write("")  # Adds a little vertical breathing room
+    st.write("")
 
     # 2. Two-column layout for the input options
     col1, col2 = st.columns(2)
@@ -581,7 +762,7 @@ else:
     with col1:
         st.success("**Option A: Direct CSV Upload**\n\nUpload a pre-formatted multi-year CSV. The app instantly structures your historical data for the analytical engine, skipping the need for AI processing.")
     with col2:
-        st.info("**Option B: AI PDF Extraction**\n\nAnnual reports are unstructured and terminology varies. Our Gemini AI engine reads the raw PDF, understands the context, and extracts standard line items automatically.")
+        st.info("**Option B: AI PDF Extraction**\n\nUpload 1 to 3 annual reports at once. Our Gemini AI engine reads each report's selected pages, reconciles overlapping years, and builds a unified multi-year trend automatically.")
 
     st.divider()
 
@@ -589,9 +770,6 @@ else:
     if data_source == "Upload CSV":
         st.markdown(
             "#### 👈 Please upload your multi-year financial CSV in the sidebar to begin.")
-    elif data_source == "AI PDF Extraction":
-        st.markdown(
-            "#### 👈 Please select your page range and upload an Annual Report PDF in the sidebar.")
     else:
         st.markdown(
             "#### 👈 Get started by choosing an input method in the sidebar.")
