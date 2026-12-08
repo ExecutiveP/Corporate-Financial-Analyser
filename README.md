@@ -5,7 +5,13 @@ An automated multi-year financial statement analysis web application built with 
 [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://corporate-financial-analyser.streamlit.app/)
 
 **Live App:** [corporate-financial-analyser.streamlit.app](https://corporate-financial-analyser.streamlit.app/)
+---
 
+## Dashboard Preview
+
+![Interactive Financial Trend Charts](assets/dashboard.png)
+
+![Ratio Explanations and Performance Benchmarks](assets/commentary.png)
 ---
 
 ## The Problem It Solves
