@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import numpy as np
 import streamlit as st
@@ -21,7 +22,7 @@ with st.sidebar:
 
     data_source = st.selectbox(
         "Data Input Method",
-        ["Upload CSV", "AI PDF Extraction"],
+        ["Load Sample Company (Demo)", "Upload CSV", "AI PDF Extraction"],
         index=None,
         placeholder="Choose a method..."
     )
@@ -29,9 +30,14 @@ with st.sidebar:
     st.divider()
 
     uploaded_file = None
+    # Option 0: Instant Demo Mode
+    if data_source == "Load Sample Company (Demo)":
+        st.success("Loaded sample multi-year financials!")
+        st.caption(
+            "Switch the dropdown above to upload your own CSV or extract from annual report PDFs.")
 
     # Option A: CSV Upload UI (stays compact in sidebar)
-    if data_source == "Upload CSV":
+    elif data_source == "Upload CSV":
         uploaded_file = st.file_uploader(
             "Upload financial data (CSV)", type="csv")
         st.caption(
@@ -85,6 +91,10 @@ if 'financial_data' in st.session_state:
 
 elif uploaded_file is not None:
     data = pd.read_csv(uploaded_file, index_col='Line_Item')
+
+if data_source == "Load Sample Company (Demo)":
+    sample_path = os.path.join(os.path.dirname(__file__), "financials.csv")
+    data = pd.read_csv(sample_path, index_col='Line_Item')
 
 
 # --- MAIN DASHBOARD LOGIC ---
